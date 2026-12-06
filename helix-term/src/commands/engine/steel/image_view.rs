@@ -1418,6 +1418,66 @@ mod tests {
         assert_eq!(base.dimensions(), (256, 256));
     }
 
+    /// Timed render report for a photo-sized still on a large terminal.
+    /// Run with `cargo test --release -p helix-term --features steel,git
+    /// render_latency_report -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn render_latency_report() {
+        // Noise keeps PNG encoding as expensive as a real photo.
+        let mut seed = 0x2545_f491_u32;
+        let photo = RgbaImage::from_fn(4000, 3000, |_, _| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let [r, g, b, _] = seed.to_le_bytes();
+            Rgba([r, g, b, 255])
+        });
+        let view = view_from(vec![photo], vec![0]);
+        tui::backend::set_kitty_graphics_available(true);
+        // 200x55 cells of 10x20 px: a 2000x1100 px viewport.
+        let grid = (200, 55);
+        let cell = (10, 20);
+        let fit = (2000.0 / 4000.0_f64).min(1100.0 / 3000.0);
+        let centre = (2000.0, 1500.0);
+        let mut rotated = transform(fit, centre);
+        rotated.orientation.rotation = 90;
+        let cases: Vec<(&str, Transform, Mode)> = vec![
+            ("kitty fit", transform(fit, centre), Mode::Kitty),
+            ("kitty 100%", transform(1.0, centre), Mode::Kitty),
+            ("kitty 400% nearest", transform(4.0, centre), Mode::Kitty),
+            ("kitty pan at 100%", transform(1.0, (2250.0, 1500.0)), Mode::Kitty),
+            ("kitty rotate 90 fit", rotated, Mode::Kitty),
+            ("half-block fit", transform(fit, centre), Mode::Unicode),
+        ];
+        for (label, transform, mode) in cases {
+            let mut times = Vec::new();
+            for _ in 0..6 {
+                let started = std::time::Instant::now();
+                render_view(
+                    &view,
+                    RenderRequest {
+                        transform,
+                        grid,
+                        cell,
+                        mode,
+                        background: Background::Solid([30, 30, 46]),
+                        true_color: true,
+                    },
+                )
+                .unwrap();
+                times.push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+            let cold = times[0];
+            let mut warm = times[1..].to_vec();
+            warm.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            println!(
+                "{label:>22}: cold {cold:7.1} ms, warm median {:6.1} ms",
+                warm[warm.len() / 2]
+            );
+        }
+    }
+
     #[test]
     fn transforms_parse_and_reject_bad_rotation() {
         let values = vec![

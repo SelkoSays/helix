@@ -15,6 +15,7 @@ pub use kitty_graphics::{
     queue_delete as queue_kitty_delete, queue_delete_all as queue_kitty_delete_all,
     queue_upload as queue_kitty_upload, queue_upload_retained as queue_kitty_upload_retained,
     reported_cell_size as terminal_reported_cell_size,
+    set_available as set_kitty_graphics_available,
 };
 
 #[cfg(all(feature = "termina", not(windows)))]
