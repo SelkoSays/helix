@@ -136,6 +136,11 @@ pub fn queue_upload_retained(id: u32, png: Vec<u8>, columns: u16, rows: u16) -> 
 
 fn push_upload(id: u32, png: Arc<Vec<u8>>, columns: u16, rows: u16) -> bool {
     let mut operations = operations().lock().unwrap();
+    // A newer upload of the same image supersedes one still waiting to be
+    // drawn, so rapid re-renders cannot pile up against the byte budget.
+    operations.retain(|operation| {
+        !matches!(operation, Operation::Upload { id: pending, .. } if *pending == id)
+    });
     let pending_png_bytes = operations
         .iter()
         .map(|operation| match operation {
@@ -322,6 +327,24 @@ mod tests {
         let mut cleared = Vec::new();
         drain(&mut cleared).unwrap();
         assert!(!String::from_utf8(cleared).unwrap().contains("a=t"));
+    }
+
+    #[test]
+    fn a_newer_upload_replaces_a_pending_one_with_the_same_id() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        set_available(true);
+        drain(&mut Vec::new()).unwrap();
+        // Three of these exceed the pending budget; one fits easily.
+        let large = vec![7; MAX_PENDING_PNG_BYTES / 3 + 1];
+        for _ in 0..4 {
+            assert!(queue_upload(11, large.clone(), 4, 2));
+        }
+        assert!(queue_upload(12, large.clone(), 4, 2));
+        assert!(!queue_upload(13, large, 4, 2));
+        let mut out = Vec::new();
+        drain(&mut out).unwrap();
+        let out = String::from_utf8_lossy(&out);
+        assert_eq!(out.matches("a=p,U=1,i=11,").count(), 1);
     }
 
     #[test]
