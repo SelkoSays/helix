@@ -19,6 +19,8 @@ mod diagnostic_snapshot;
 mod file_snapshot;
 #[path = "json.rs"]
 mod json;
+#[path = "kitty_image.rs"]
+mod kitty_image;
 #[path = "markdown_preview.rs"]
 mod markdown_preview;
 #[path = "regex.rs"]

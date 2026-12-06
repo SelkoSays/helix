@@ -10,22 +10,16 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     str::FromStr,
-    sync::{
-        atomic::{AtomicU32, Ordering},
-        Arc, Mutex, OnceLock,
-    },
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use helix_core::unicode::width::UnicodeWidthStr;
 use helix_view::{
     annotations::custom_text::{CustomHighlight, CustomHighlightStyle, CustomTextAnnotations},
     editor::Action,
-    graphics::{Color, Modifier, Style},
+    graphics::{Modifier, Style},
 };
-use image::{
-    codecs::png::PngEncoder, imageops, ExtendedColorType, ImageEncoder, ImageReader, Limits, Rgba,
-    RgbaImage,
-};
+use image::{imageops, ImageReader, Limits, RgbaImage};
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag,
     TagEnd,
@@ -36,7 +30,14 @@ use steel::{
     SteelErr, SteelVal,
 };
 
-use super::{syntax_highlight, Context, CTX};
+use super::{
+    kitty_image::{
+        cell_pixels, composite, encode_png, fit_dimensions, kitty_cells, next_kitty_id,
+        placeholder_color, push_placeholder_cell, terminal_color, theme_background,
+        theme_foreground, KITTY_DIACRITICS,
+    },
+    syntax_highlight, Context, CTX,
+};
 
 const MIN_WIDTH: usize = 20;
 const MAX_WIDTH: usize = 500;
@@ -50,33 +51,13 @@ const MAX_REMOTE_MEDIA: usize = 8;
 const MAX_TEX_BYTES: usize = 16 * 1024;
 const MAX_TEX_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_MATH_CACHE_BYTES: usize = 32 * 1024 * 1024;
-// Unicode-placeholder cells are addressed by the diacritic table, so neither
-// dimension can exceed its length.
-const MAX_KITTY_COLUMNS: u32 = KITTY_DIACRITICS.len() as u32;
-const MAX_KITTY_ROWS: u32 = KITTY_DIACRITICS.len() as u32;
-/// Terminal cell height divided by cell width.  The terminal never reports its
-/// cell size to us, so Kitty placements assume the near-universal 1:2 cell;
-/// being wrong here skews proportions but cannot overflow the placement.
-const CELL_ASPECT: f32 = 2.0;
-const ASSUMED_CELL_WIDTH: u32 = 8;
-const ASSUMED_CELL_HEIGHT: u32 = 16;
-const KITTY_PLACEHOLDER: char = '\u{10eeee}';
+/// Markdown keeps inline media modest; a full-height viewer is a separate tool.
+const MAX_MEDIA_KITTY_ROWS: u32 = 64;
 /// Indentation alone reads poorly once lists nest; vary the marker by depth.
 const BULLETS: [char; 5] = ['•', '◦', '▪', '‣', '⁃'];
 /// Below roughly six cells of height a rasterized formula stops resolving its
 /// glyphs, and readable text is the better answer.
 const MIN_MATH_PIXEL_ROWS: u32 = 12;
-const KITTY_DIACRITICS: [char; 64] = [
-    '\u{0305}', '\u{030d}', '\u{030e}', '\u{0310}', '\u{0312}', '\u{033d}', '\u{033e}', '\u{033f}',
-    '\u{0346}', '\u{034a}', '\u{034b}', '\u{034c}', '\u{0350}', '\u{0351}', '\u{0352}', '\u{0357}',
-    '\u{035b}', '\u{0363}', '\u{0364}', '\u{0365}', '\u{0366}', '\u{0367}', '\u{0368}', '\u{0369}',
-    '\u{036a}', '\u{036b}', '\u{036c}', '\u{036d}', '\u{036e}', '\u{036f}', '\u{0483}', '\u{0484}',
-    '\u{0485}', '\u{0486}', '\u{0487}', '\u{0592}', '\u{0593}', '\u{0594}', '\u{0595}', '\u{0597}',
-    '\u{0598}', '\u{0599}', '\u{059c}', '\u{059d}', '\u{059e}', '\u{059f}', '\u{05a0}', '\u{05a1}',
-    '\u{05a8}', '\u{05a9}', '\u{05ab}', '\u{05ac}', '\u{05af}', '\u{05c4}', '\u{0610}', '\u{0611}',
-    '\u{0612}', '\u{0613}', '\u{0614}', '\u{0615}', '\u{0616}', '\u{0617}', '\u{0657}', '\u{0658}',
-];
-
 #[derive(Clone, Debug)]
 enum RenderStyle {
     Scope(String),
@@ -227,7 +208,6 @@ struct MathCache {
 }
 
 static MATH_CACHE: OnceLock<Mutex<MathCache>> = OnceLock::new();
-static NEXT_KITTY_ID: AtomicU32 = AtomicU32::new(1);
 
 #[derive(Clone)]
 struct SteelMarkdownRender(Arc<MarkdownRender>);
@@ -2341,17 +2321,19 @@ fn raster_math_edit(
 
     if mode == MediaMode::Kitty {
         let max_rows = if formula.display { 20 } else { 1 };
+        let cell = cell_pixels();
         let (columns, rows) = kitty_cells(
             image.width(),
             image.height(),
-            width_limit.min(MAX_KITTY_COLUMNS),
+            width_limit.min(KITTY_DIACRITICS.len() as u32),
             max_rows,
+            cell,
         );
         anyhow::ensure!(columns > 0 && rows > 0, "raster math has no cells");
         let image = imageops::resize(
             &image,
-            columns * ASSUMED_CELL_WIDTH,
-            rows * ASSUMED_CELL_HEIGHT,
+            columns * cell.0,
+            rows * cell.1,
             imageops::FilterType::Lanczos3,
         );
         return kitty_image_edit(
@@ -2629,11 +2611,13 @@ fn decode_media_edit_from_path(
     let width_limit = render_width.clamp(MIN_WIDTH, MAX_WIDTH) as u32;
 
     if mode == MediaMode::Kitty {
+        let cell = cell_pixels();
         let (columns, rows) = kitty_cells(
             image.width(),
             image.height(),
-            width_limit.min(MAX_KITTY_COLUMNS),
-            MAX_KITTY_ROWS,
+            width_limit.min(KITTY_DIACRITICS.len() as u32),
+            MAX_MEDIA_KITTY_ROWS,
+            cell,
         );
         let fallback = || {
             Ok(media_status_edit(
@@ -2648,8 +2632,8 @@ fn decode_media_edit_from_path(
         }
         let image = imageops::resize(
             &image,
-            columns * ASSUMED_CELL_WIDTH,
-            rows * ASSUMED_CELL_HEIGHT,
+            columns * cell.0,
+            rows * cell.1,
             imageops::FilterType::Lanczos3,
         );
         let header = media_header(media, width, height, "kitty", show_links);
@@ -2725,17 +2709,11 @@ fn kitty_image_edit(
 ) -> anyhow::Result<MediaEdit> {
     anyhow::ensure!(columns > 0 && rows > 0, "Kitty image has no cells");
     anyhow::ensure!(
-        columns <= MAX_KITTY_COLUMNS && rows <= MAX_KITTY_ROWS,
+        columns <= KITTY_DIACRITICS.len() as u32 && rows <= KITTY_DIACRITICS.len() as u32,
         "Kitty placement exceeds cell limits"
     );
 
-    let mut png = Vec::new();
-    PngEncoder::new(&mut png).write_image(
-        image.as_raw(),
-        image.width(),
-        image.height(),
-        ExtendedColorType::Rgba8,
-    )?;
+    let png = encode_png(image, false)?;
     anyhow::ensure!(
         png.len() as u64 <= MAX_MEDIA_BYTES,
         "Kitty PNG exceeds byte limit"
@@ -2755,13 +2733,11 @@ fn kitty_image_edit(
             style: RenderStyle::Scope("ui.text.inactive".to_string()),
         });
     }
-    let color = Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8);
+    let color = placeholder_color(id);
     for row in 0..rows as usize {
         for column in 0..columns as usize {
             let start = text.chars().count();
-            text.push(KITTY_PLACEHOLDER);
-            text.push(KITTY_DIACRITICS[row]);
-            text.push(KITTY_DIACRITICS[column]);
+            push_placeholder_cell(&mut text, row, column);
             styles.push(StyledRange {
                 range: start..start + 3,
                 style: RenderStyle::Concrete(Style::default().fg(color)),
@@ -2777,15 +2753,6 @@ fn kitty_image_edit(
         styles,
         kitty_id: Some(id),
     })
-}
-
-fn next_kitty_id() -> u32 {
-    loop {
-        let id = NEXT_KITTY_ID.fetch_add(1, Ordering::Relaxed) & 0x00ff_ffff;
-        if id != 0 {
-            return id;
-        }
-    }
 }
 
 fn fetch_remote_media_edit(
@@ -2879,43 +2846,6 @@ fn trim_transparent(image: &RgbaImage) -> RgbaImage {
     imageops::crop_imm(image, left, top, right - left + 1, bottom - top + 1).to_image()
 }
 
-/// Scale `(width, height)` to fit inside the bounds while preserving the
-/// aspect ratio, and never enlarge: an image smaller than the pane should stay
-/// its own size rather than being blown up to fill it.
-fn fit_dimensions(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
-    if width == 0 || height == 0 || max_width == 0 || max_height == 0 {
-        return (0, 0);
-    }
-    let scale = (max_width as f32 / width as f32)
-        .min(max_height as f32 / height as f32)
-        .min(1.0);
-    (
-        ((width as f32 * scale).round() as u32).max(1),
-        ((height as f32 * scale).round() as u32).max(1),
-    )
-}
-
-/// Choose the cell rectangle a Kitty placement should occupy.  Kitty stretches
-/// the image to exactly fill it, so the aspect ratio has to live in the cell
-/// counts, not in the pixels.
-fn kitty_cells(width: u32, height: u32, max_columns: u32, max_rows: u32) -> (u32, u32) {
-    if width == 0 || height == 0 {
-        return (0, 0);
-    }
-    let natural_columns = width.div_ceil(ASSUMED_CELL_WIDTH).max(1);
-    let mut columns = natural_columns.min(max_columns).max(1);
-    let rows_for = |columns: u32| {
-        (((columns as f32 * height as f32) / (width as f32 * CELL_ASPECT)).round() as u32).max(1)
-    };
-    let mut rows = rows_for(columns);
-    if rows > max_rows {
-        rows = max_rows;
-        columns = (((rows as f32 * CELL_ASPECT * width as f32) / height as f32).round() as u32)
-            .clamp(1, max_columns);
-    }
-    (columns, rows)
-}
-
 fn media_limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_MEDIA_DIMENSION);
@@ -2965,82 +2895,6 @@ fn media_status_edit(
         }],
         kitty_id: None,
     }
-}
-
-fn composite(pixel: &Rgba<u8>, background: [u8; 3]) -> [u8; 3] {
-    let alpha = u16::from(pixel[3]);
-    let inverse = 255 - alpha;
-    [
-        ((u16::from(pixel[0]) * alpha + u16::from(background[0]) * inverse) / 255) as u8,
-        ((u16::from(pixel[1]) * alpha + u16::from(background[1]) * inverse) / 255) as u8,
-        ((u16::from(pixel[2]) * alpha + u16::from(background[2]) * inverse) / 255) as u8,
-    ]
-}
-
-fn terminal_color(rgb: [u8; 3], true_color: bool) -> Color {
-    if true_color {
-        Color::Rgb(rgb[0], rgb[1], rgb[2])
-    } else {
-        let red = ((u16::from(rgb[0]) * 5 + 127) / 255) as u8;
-        let green = ((u16::from(rgb[1]) * 5 + 127) / 255) as u8;
-        let blue = ((u16::from(rgb[2]) * 5 + 127) / 255) as u8;
-        Color::Indexed(16 + 36 * red + 6 * green + blue)
-    }
-}
-
-/// Same resolution as `theme_background`, but an unset foreground means "the
-/// terminal's default text colour", which is light rather than black.
-fn theme_foreground(color: Option<Color>) -> [u8; 3] {
-    match color {
-        Some(Color::Reset) | None => [220, 220, 220],
-        color => theme_background(color),
-    }
-}
-
-fn theme_background(color: Option<Color>) -> [u8; 3] {
-    match color {
-        Some(Color::Rgb(red, green, blue)) => [red, green, blue],
-        Some(Color::Black | Color::Reset) | None => [0, 0, 0],
-        Some(Color::White | Color::LightGray) => [220, 220, 220],
-        Some(Color::Gray) => [128, 128, 128],
-        Some(Color::Red | Color::LightRed) => [205, 49, 49],
-        Some(Color::Green | Color::LightGreen) => [13, 188, 121],
-        Some(Color::Yellow | Color::LightYellow) => [229, 229, 16],
-        Some(Color::Blue | Color::LightBlue) => [36, 114, 200],
-        Some(Color::Magenta | Color::LightMagenta) => [188, 63, 188],
-        Some(Color::Cyan | Color::LightCyan) => [17, 168, 205],
-        Some(Color::Indexed(index)) => ansi256_rgb(index),
-    }
-}
-
-fn ansi256_rgb(index: u8) -> [u8; 3] {
-    if index < 16 {
-        return match index {
-            0 => [0, 0, 0],
-            1 => [128, 0, 0],
-            2 => [0, 128, 0],
-            3 => [128, 128, 0],
-            4 => [0, 0, 128],
-            5 => [128, 0, 128],
-            6 => [0, 128, 128],
-            7 => [192, 192, 192],
-            8 => [128, 128, 128],
-            9 => [255, 0, 0],
-            10 => [0, 255, 0],
-            11 => [255, 255, 0],
-            12 => [0, 0, 255],
-            13 => [255, 0, 255],
-            14 => [0, 255, 255],
-            _ => [255, 255, 255],
-        };
-    }
-    if index >= 232 {
-        let level = 8 + (index - 232) * 10;
-        return [level, level, level];
-    }
-    let index = index - 16;
-    let level = |value: u8| if value == 0 { 0 } else { 55 + value * 40 };
-    [level(index / 36), level((index % 36) / 6), level(index % 6)]
 }
 
 fn apply_media_edits(render: &MarkdownRender, mut edits: Vec<MediaEdit>) -> MarkdownRender {
@@ -3737,6 +3591,8 @@ pub(super) fn register(module: &mut BuiltInModule) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use helix_view::graphics::Color;
+    use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder, Rgba};
     use std::fs::File;
 
     #[test]
@@ -3918,32 +3774,6 @@ mod tests {
         assert_eq!(table.rows.len(), 2);
         assert_eq!(table.rows[0][0].text, "a");
         assert_eq!(table.rows[1][0].text, "1");
-    }
-
-    #[test]
-    fn fitting_preserves_aspect_and_never_enlarges() {
-        // A wide image constrained by width keeps its proportions.
-        assert_eq!(fit_dimensions(400, 100, 80, 120), (80, 20));
-        // Constrained by height instead.
-        assert_eq!(fit_dimensions(100, 400, 80, 40), (10, 40));
-        // Smaller than the bounds: left alone rather than blown up.
-        assert_eq!(fit_dimensions(30, 20, 80, 120), (30, 20));
-    }
-
-    #[test]
-    fn kitty_cells_account_for_the_cell_aspect() {
-        // A square image needs half as many rows as columns on a 1:2 cell.
-        let (columns, rows) = kitty_cells(256, 256, 64, 64);
-        assert_eq!(columns, 32);
-        assert_eq!(rows, 16);
-        // Row-limited images shed columns instead of stretching.
-        let (columns, rows) = kitty_cells(100, 4000, 64, 10);
-        assert_eq!(rows, 10);
-        assert!(
-            columns < 13,
-            "columns {columns} should shrink with the rows"
-        );
-        assert!(columns >= 1);
     }
 
     #[test]
@@ -4225,15 +4055,6 @@ mod tests {
             .links
             .iter()
             .all(|link| link.output.end <= text_length));
-    }
-
-    #[test]
-    fn indexed_color_quantization_is_used_without_truecolor() {
-        assert!(matches!(
-            terminal_color([255, 0, 0], false),
-            Color::Indexed(_)
-        ));
-        assert_eq!(composite(&Rgba([255, 255, 255, 0]), [3, 4, 5]), [3, 4, 5]);
     }
 
     #[test]

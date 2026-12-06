@@ -186,9 +186,9 @@ pub fn queue_restore_retained() {
     let mut operations = operations().lock().unwrap();
     for (id, image) in retained.iter() {
         // A pending upload of the same id is newer than the retained copy.
-        let pending = operations.iter().any(|operation| {
-            matches!(operation, Operation::Upload { id: pending, .. } if pending == id)
-        });
+        let pending = operations.iter().any(
+            |operation| matches!(operation, Operation::Upload { id: pending, .. } if pending == id),
+        );
         if !pending && operations.len() < MAX_PENDING_OPERATIONS {
             operations.push_back(Operation::Upload {
                 id: *id,
