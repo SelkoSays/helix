@@ -1100,6 +1100,11 @@ fn image_render_apply(cx: &mut Context, render: SteelImageRender, offset: usize)
             ..Default::default()
         },
     );
+    // Generated content has no save target. Commit the pending edit first so
+    // the clean baseline covers it; otherwise history records it after this
+    // call and the viewer reads as modified.
+    let view = cx.editor.tree.get_mut(view_id);
+    doc.append_changes_to_history(view);
     doc.reset_modified();
     true
 }
