@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use helix_view::graphics::Color;
 use image::{
     codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder},
-    ExtendedColorType, ImageEncoder, Rgba, RgbaImage,
+    ExtendedColorType, ImageEncoder, RgbImage, Rgba, RgbaImage,
 };
 
 pub(super) const KITTY_PLACEHOLDER: char = '\u{10eeee}';
@@ -420,6 +420,24 @@ pub(super) fn encode_png(image: &RgbaImage, fast: bool) -> anyhow::Result<Vec<u8
         image.width(),
         image.height(),
         ExtendedColorType::Rgba8,
+    )?;
+    Ok(png)
+}
+
+/// Encode opaque RGB pixels as PNG; a quarter smaller than RGBA for canvases
+/// whose transparency is already composited onto a background.
+pub(super) fn encode_png_rgb(image: &RgbImage, fast: bool) -> anyhow::Result<Vec<u8>> {
+    let mut png = Vec::new();
+    let encoder = if fast {
+        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilter::Sub)
+    } else {
+        PngEncoder::new(&mut png)
+    };
+    encoder.write_image(
+        image.as_raw(),
+        image.width(),
+        image.height(),
+        ExtendedColorType::Rgb8,
     )?;
     Ok(png)
 }

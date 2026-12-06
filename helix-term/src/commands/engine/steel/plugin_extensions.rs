@@ -17,6 +17,8 @@ mod binary;
 mod diagnostic_snapshot;
 #[path = "file_snapshot.rs"]
 mod file_snapshot;
+#[path = "image_view.rs"]
+mod image_view;
 #[path = "json.rs"]
 mod json;
 #[path = "kitty_image.rs"]
@@ -330,8 +332,22 @@ fn register_terminal_graphics(engine: &mut Engine, generate_sources: bool) {
     engine.register_module(module);
 }
 
+fn register_image_view(engine: &mut Engine, generate_sources: bool) {
+    let mut module = BuiltInModule::new("helix/core/image-view");
+    image_view::register(&mut module);
+
+    let source = include_str!("image-view.scm");
+    if generate_sources {
+        generate_module("image-view.scm", source);
+        configure_lsp_builtins("image-view", &module);
+    }
+    engine.register_steel_module("helix/image-view.scm".to_string(), source.to_string());
+    engine.register_module(module);
+}
+
 pub(super) fn register_builtin(engine: &mut Engine, generate_sources: bool) {
     register_terminal_graphics(engine, generate_sources);
+    register_image_view(engine, generate_sources);
     register_view_layout(engine, generate_sources);
     register_external_diagnostics(engine, generate_sources);
     register_diagnostic_snapshot(engine, generate_sources);
