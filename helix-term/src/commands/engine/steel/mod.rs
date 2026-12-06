@@ -171,13 +171,29 @@ fn setup() -> Engine {
             crossterm::event::poll(Duration::from_millis(1))
         }
 
+        // Only Ctrl-C matters here. Termina retains events a filter rejects,
+        // so keys typed while a Steel command runs stay queued for the
+        // editor instead of being swallowed by this watcher. The short
+        // timeout also keeps the loop from spinning a core while it waits.
         #[cfg(unix)]
         {
             EVENT_READER
                 .get()
                 .unwrap()
-                .poll(Some(Duration::from_millis(0)), |_| true)
+                .poll(Some(Duration::from_millis(10)), is_interrupt_key)
         }
+    }
+
+    #[cfg(unix)]
+    fn is_interrupt_key(event: &termina::Event) -> bool {
+        matches!(
+            event,
+            termina::Event::Key(termina::event::KeyEvent {
+                code: termina::event::KeyCode::Char('c'),
+                modifiers: termina::event::Modifiers::CONTROL,
+                ..
+            })
+        )
     }
 
     let controller_clone = controller.clone();
@@ -195,18 +211,11 @@ fn setup() -> Engine {
 
             while running.load(std::sync::atomic::Ordering::Relaxed) {
                 #[cfg(unix)]
-                if is_event_available().unwrap_or(false) {
-                    let event = EVENT_READER.get().unwrap().read(|_| true);
-
-                    if let Ok(termina::Event::Key(termina::event::KeyEvent {
-                        code: termina::event::KeyCode::Char('c'),
-                        modifiers: termina::event::Modifiers::CONTROL,
-                        ..
-                    })) = event
-                    {
-                        controller.interrupt();
-                        break;
-                    }
+                if is_event_available().unwrap_or(false)
+                    && EVENT_READER.get().unwrap().read(is_interrupt_key).is_ok()
+                {
+                    controller.interrupt();
+                    break;
                 }
 
                 #[cfg(windows)]
