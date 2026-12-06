@@ -220,6 +220,17 @@ struct ImageRender {
     image_cells: Option<(u32, u32, u32, u32)>,
     canvas: (u32, u32),
     zoom: f64,
+    /// Kitty upload for this render, queued by `image-render-apply!` so the
+    /// picture changes in the same editor frame as its header. A render that
+    /// is dropped as stale never reaches the terminal.
+    upload: Mutex<Option<PendingUpload>>,
+}
+
+struct PendingUpload {
+    id: u32,
+    png: Vec<u8>,
+    columns: u16,
+    rows: u16,
 }
 
 #[derive(Clone)]
@@ -865,18 +876,15 @@ fn render_view(view: &ImageView, request: RenderRequest) -> anyhow::Result<Image
     let mut text = String::new();
     let mut highlights = Vec::new();
     let mut chars = 0usize;
+    let mut upload = None;
     match mode {
         Mode::Kitty => {
-            let png = encode_png_rgb(&DynamicImage::ImageRgba8(canvas).to_rgb8(), true)?;
-            anyhow::ensure!(
-                tui::backend::queue_kitty_upload_retained(
-                    view.kitty_id,
-                    png,
-                    cell_columns as u16,
-                    cell_rows as u16,
-                ),
-                "Kitty graphics upload was refused"
-            );
+            upload = Some(PendingUpload {
+                id: view.kitty_id,
+                png: encode_png_rgb(&DynamicImage::ImageRgba8(canvas).to_rgb8(), true)?,
+                columns: cell_columns as u16,
+                rows: cell_rows as u16,
+            });
             let style = Style::default().fg(placeholder_color(view.kitty_id));
             for row in 0..cell_rows as usize {
                 let start = chars;
@@ -926,6 +934,7 @@ fn render_view(view: &ImageView, request: RenderRequest) -> anyhow::Result<Image
         image_cells: layout.map(|layout| layout.cells),
         canvas: (canvas_width, canvas_height),
         zoom: transform.zoom,
+        upload: Mutex::new(upload),
     })
 }
 
@@ -1100,6 +1109,18 @@ fn image_render_apply(cx: &mut Context, render: SteelImageRender, offset: usize)
             ..Default::default()
         },
     );
+    let uploaded = match render.0.upload.lock().unwrap().take() {
+        Some(upload) => tui::backend::queue_kitty_upload_retained(
+            upload.id,
+            upload.png,
+            upload.columns,
+            upload.rows,
+        ),
+        None => true,
+    };
+    if !uploaded {
+        log::warn!("image viewer: Kitty graphics upload was refused");
+    }
     // Generated content has no save target. Commit the pending edit first so
     // the clean baseline covers it; otherwise history records it after this
     // call and the viewer reads as modified.
@@ -1416,6 +1437,28 @@ mod tests {
         let (base, index) = view.oriented_level(0, identity, 0);
         assert_eq!(index, 0);
         assert_eq!(base.dimensions(), (256, 256));
+    }
+
+    #[test]
+    fn kitty_renders_hold_their_upload_until_applied() {
+        let view = view_from(vec![gradient(8, 4)], vec![0]);
+        let render = render_view(
+            &view,
+            RenderRequest {
+                transform: transform(1.0, (4.0, 2.0)),
+                grid: (8, 4),
+                cell: (2, 4),
+                mode: Mode::Kitty,
+                background: Background::Solid([1, 2, 3]),
+                true_color: true,
+            },
+        )
+        .unwrap();
+        let upload = render.upload.lock().unwrap().take().unwrap();
+        assert_eq!(upload.id, view.kitty_id);
+        // The whole grid is one placement, so letterboxing stays in pixels.
+        assert_eq!((upload.columns, upload.rows), (8, 4));
+        assert!(upload.png.starts_with(b"\x89PNG"));
     }
 
     /// Timed render report for a photo-sized still on a large terminal.
