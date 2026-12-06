@@ -86,7 +86,7 @@ use crate::{
     config::Config,
     events::{
         EditorShutdown, OnModeSwitch, PostCommand, PostInsertChar, TerminalFocusGained,
-        TerminalFocusLost,
+        TerminalFocusLost, TerminalResized,
     },
     job::{self, Callback, Jobs},
     keymap::{self, merge_keys, KeyTrie, KeymapResult, MappableCommand},
@@ -3511,6 +3511,7 @@ fn register_hook(event_kind: String, callback_fn: SteelVal) -> steel::UnRecovera
         "editor-shutdown" => register_editor_shutdown(generation, rooted),
         "terminal-focus-gained" => register_terminal_focus_gained(generation, rooted),
         "terminal-focus-lost" => register_terminal_focus_lost(generation, rooted),
+        "terminal-resized" => register_terminal_resized(generation, rooted),
         "document-focus-lost" => register_document_focus_lost(generation, rooted),
         "selection-did-change" => register_selection_did_change(generation, rooted),
         "document-opened" => register_document_opened(generation, rooted),
@@ -3770,6 +3771,30 @@ fn register_terminal_focus_lost(
 ) -> steel::UnRecoverableResult {
     register_hook!(move |event: &mut TerminalFocusLost<'_, '_>| {
         generation_call_with_args(generation, event.cx, rooted.value().clone(), &mut []);
+        Ok(())
+    });
+
+    Ok(SteelVal::Void).into()
+}
+
+fn register_terminal_resized(
+    generation: usize,
+    rooted: RootedSteelVal,
+) -> steel::UnRecoverableResult {
+    // Views are resized just before the next frame renders, so the callback is
+    // deferred to the job queue: by the time it runs, view areas already
+    // reflect the new terminal size.
+    register_hook!(move |event: &mut TerminalResized<'_, '_>| {
+        let cloned_func = rooted.value().clone();
+        let callback = construct_callback(
+            generation,
+            cloned_func,
+            [
+                (event.columns as isize).into_steelval().unwrap(),
+                (event.rows as isize).into_steelval().unwrap(),
+            ],
+        );
+        job::dispatch_blocking_jobs(callback);
         Ok(())
     });
 

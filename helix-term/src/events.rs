@@ -16,6 +16,7 @@ events! {
     EditorShutdown<'a, 'cx> { cx: &'a mut commands::Context<'cx> }
     TerminalFocusGained<'a, 'cx> { cx: &'a mut commands::Context<'cx> }
     TerminalFocusLost<'a, 'cx> { cx: &'a mut commands::Context<'cx> }
+    TerminalResized<'a, 'cx> { columns: u16, rows: u16, cx: &'a mut commands::Context<'cx> }
 }
 
 pub fn register() {
@@ -25,6 +26,7 @@ pub fn register() {
     register_event::<EditorShutdown>();
     register_event::<TerminalFocusGained>();
     register_event::<TerminalFocusLost>();
+    register_event::<TerminalResized>();
     register_event::<DocumentDidOpen>();
     register_event::<DocumentDidChange>();
     register_event::<DocumentDidClose>();

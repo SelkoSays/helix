@@ -295,7 +295,43 @@ fn register_markdown_preview(engine: &mut Engine, generate_sources: bool) {
     engine.register_module(module);
 }
 
+fn kitty_graphics_available() -> bool {
+    tui::backend::kitty_graphics_available()
+}
+
+fn terminal_cell_pixel_size() -> Vec<isize> {
+    let (width, height) = tui::backend::terminal_cell_size();
+    vec![width as isize, height as isize]
+}
+
+fn terminal_cell_pixel_size_reported() -> bool {
+    tui::backend::terminal_reported_cell_size().is_some()
+}
+
+fn register_terminal_graphics(engine: &mut Engine, generate_sources: bool) {
+    let mut module = BuiltInModule::new("helix/core/terminal-graphics");
+    module
+        .register_fn("kitty-graphics-available?", kitty_graphics_available)
+        .register_fn("terminal-cell-pixel-size", terminal_cell_pixel_size)
+        .register_fn(
+            "terminal-cell-pixel-size-reported?",
+            terminal_cell_pixel_size_reported,
+        );
+
+    let source = include_str!("terminal-graphics.scm");
+    if generate_sources {
+        generate_module("terminal-graphics.scm", source);
+        configure_lsp_builtins("terminal-graphics", &module);
+    }
+    engine.register_steel_module(
+        "helix/terminal-graphics.scm".to_string(),
+        source.to_string(),
+    );
+    engine.register_module(module);
+}
+
 pub(super) fn register_builtin(engine: &mut Engine, generate_sources: bool) {
+    register_terminal_graphics(engine, generate_sources);
     register_view_layout(engine, generate_sources);
     register_external_diagnostics(engine, generate_sources);
     register_diagnostic_snapshot(engine, generate_sources);

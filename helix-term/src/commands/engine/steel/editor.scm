@@ -20,6 +20,7 @@
 ;; * 'post-command
 ;; * 'terminal-focus-gained
 ;; * 'terminal-focus-lost
+;; * 'terminal-resized
 ;; * 'document-focus-lost
 ;; * 'selection-did-change
 ;; * 'document-opened
@@ -75,6 +76,17 @@
 ;; ```scheme
 ;; (register-hook 'terminal-focus-lost
 ;;                (lambda () (log::info! "terminal focus lost")))
+;; ```
+;;
+;; ## terminal-resized
+;;
+;; Expects a function with two arguments: the new terminal width and height in
+;; cells. It runs after the resized frame has rendered, so view areas already
+;; reflect the new size.
+;;
+;; ```scheme
+;; (register-hook 'terminal-resized
+;;                (lambda (columns rows) (log::info! (list columns rows))))
 ;; ```
 ;;
 ;; ## document-focus-lost

@@ -1,7 +1,7 @@
 use crate::{
     commands::{self, engine::ScriptingEngine, OnKeyCallback, OnKeyCallbackKind},
     compositor::{Component, Context, Event, EventResult},
-    events::{OnModeSwitch, PostCommand, TerminalFocusGained, TerminalFocusLost},
+    events::{OnModeSwitch, PostCommand, TerminalFocusGained, TerminalFocusLost, TerminalResized},
     handlers::completion::CompletionItem,
     key,
     keymap::{KeymapResult, Keymaps},
@@ -1546,9 +1546,14 @@ impl Component for EditorView {
 
                 EventResult::Consumed(None)
             }
-            Event::Resize(_width, _height) => {
-                // Ignore this event, we handle resizing just before rendering to screen.
-                // Handling it here but not re-rendering will cause flashing
+            Event::Resize(width, height) => {
+                // Resizing itself happens just before rendering to screen.
+                // Handling it here but not re-rendering will cause flashing.
+                helix_event::dispatch(TerminalResized {
+                    columns: *width,
+                    rows: *height,
+                    cx: &mut cx,
+                });
                 EventResult::Consumed(None)
             }
             Event::Key(mut key) => {

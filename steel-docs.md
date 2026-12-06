@@ -3045,6 +3045,7 @@ The valid events are as follows:
 * 'post-command
 * 'terminal-focus-gained
 * 'terminal-focus-lost
+* 'terminal-resized
 * 'document-focus-lost
 * 'selection-did-change
 * 'document-opened
@@ -3100,6 +3101,17 @@ Expects a function with no arguments.
 ```scheme
 (register-hook 'terminal-focus-lost
                (lambda () (log::info! "terminal focus lost")))
+```
+
+## terminal-resized
+
+Expects a function with two arguments: the new terminal width and height in
+cells. It runs after the resized frame has rendered, so view areas already
+reflect the new size.
+
+```scheme
+(register-hook 'terminal-resized
+               (lambda (columns rows) (log::info! (list columns rows))))
 ```
 
 ## document-focus-lost
@@ -3876,6 +3888,16 @@ Grow or shrink the focused split branch along width or height by a signed
 terminal-cell delta. Return the signed number of cells actually moved.
 ### **view-equalize!**
 Restore equal proportions in the focused view's immediate split group.
+# /home/le-mrak/.local/share/steel/cogs/helix/terminal-graphics.scm
+### **kitty-graphics-available?**
+Return true when the terminal answered the Kitty graphics capability probe.
+Multiplexers (tmux, screen) and unknown backends report false.
+### **terminal-cell-pixel-size**
+Return the terminal cell size in pixels as `(width height)`. Terminals that
+do not report pixel geometry yield the 8x16 fallback.
+### **terminal-cell-pixel-size-reported?**
+Return true when the cell size came from the terminal rather than the
+8x16 fallback.
 # /home/le-mrak/.local/share/steel/cogs/helix/markdown-preview.scm
 ### **markdown-structure**
 Parse non-rendering Markdown structure. Source ranges are zero-based,
