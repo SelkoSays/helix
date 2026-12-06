@@ -159,6 +159,10 @@ pub struct View {
     pub object_selections: Vec<Selection>,
     /// all gutter-related configuration settings, used primarily for gutter rendering
     pub gutters: GutterConfig,
+    /// Hide every gutter regardless of `gutters`. Config refreshes (including
+    /// terminal resizes) reset `gutters`, so a plugin that owns the view's
+    /// layout (such as an image viewer) sets this instead.
+    pub gutters_hidden: bool,
     /// A mapping between documents and the last history revision the view was updated at.
     /// Changes between documents and views are synced lazily when switching windows. This
     /// mapping keeps track of the last applied history revision so that only new changes
@@ -195,6 +199,7 @@ impl View {
             last_modified_docs: [None, None],
             object_selections: Vec::new(),
             gutters,
+            gutters_hidden: false,
             doc_revisions: HashMap::new(),
             diagnostics_handler: DiagnosticsHandler::new(),
         }
@@ -220,13 +225,16 @@ impl View {
     }
 
     pub fn gutters(&self) -> &[GutterType] {
-        &self.gutters.layout
+        if self.gutters_hidden {
+            &[]
+        } else {
+            &self.gutters.layout
+        }
     }
 
     pub fn gutter_offset(&self, doc: &Document) -> u16 {
         let total_width = self
-            .gutters
-            .layout
+            .gutters()
             .iter()
             .map(|gutter| gutter.width(self, doc) as u16)
             .sum();
@@ -946,6 +954,26 @@ mod tests {
             ),
             Some(4)
         );
+    }
+
+    #[test]
+    fn hidden_gutters_survive_a_layout_reset() {
+        let mut view = View::new(DocumentId::default(), GutterConfig::default());
+        view.area = Rect::new(0, 0, 80, 24);
+        let doc = Document::from(
+            Rope::from_str("abc\n"),
+            None,
+            Arc::new(ArcSwap::new(Arc::new(Config::default()))),
+            Arc::new(ArcSwap::from_pointee(syntax::Loader::default())),
+        );
+        assert!(view.gutter_offset(&doc) > 0);
+        view.gutters_hidden = true;
+        // A config refresh replaces the layout wholesale.
+        view.gutters = GutterConfig::default();
+        assert!(view.gutters().is_empty());
+        assert_eq!(view.gutter_offset(&doc), 0);
+        view.gutters_hidden = false;
+        assert!(view.gutter_offset(&doc) > 0);
     }
 
     #[test]

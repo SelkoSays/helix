@@ -1134,13 +1134,7 @@ fn set_view_gutters(cx: &mut Context, view_id: helix_view::ViewId, hidden: bool)
     if !cx.editor.tree.contains(view_id) {
         return false;
     }
-    let gutters = cx.editor.config().gutters.clone();
-    let view = cx.editor.tree.get_mut(view_id);
-    if hidden {
-        view.gutters.layout.clear();
-    } else {
-        view.gutters = gutters;
-    }
+    cx.editor.tree.get_mut(view_id).gutters_hidden = hidden;
     true
 }
 
