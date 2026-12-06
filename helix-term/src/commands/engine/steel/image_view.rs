@@ -755,30 +755,18 @@ fn render_view(view: &ImageView, request: RenderRequest) -> anyhow::Result<Image
         (view.width(), view.height())
     };
 
-    let empty = |grid: (u32, u32)| ImageRender {
-        text: String::new(),
-        highlights: Vec::new(),
-        grid_columns: grid.0,
-        grid_rows: grid.1,
-        image_cells: None,
-        canvas: (0, 0),
-        zoom: transform.zoom,
-    };
-    let Some(layout) = layout(
+    let layout = layout(
         (width, height),
         grid,
         cell,
         transform.zoom,
         (transform.center_x, transform.center_y),
-    ) else {
-        return Ok(empty(grid));
-    };
+    );
 
-    let (column0, row0, column1, row1) = layout.cells;
-    let cell_columns = column1 - column0;
-    let cell_rows = row1 - row0;
-    let grid_left = column0 as f64 * cell.0 as f64;
-    let grid_top = row0 as f64 * cell.1 as f64;
+    // The canvas always covers the whole viewport, letterbox included, so the
+    // buffer text depends only on the grid: zooming, panning, rotating and
+    // animating change pixels, never the placeholder text.
+    let (cell_columns, cell_rows) = grid;
     let grid_width = cell_columns as f64 * cell.0 as f64;
     let grid_height = cell_rows as f64 * cell.1 as f64;
 
@@ -813,74 +801,70 @@ fn render_view(view: &ImageView, request: RenderRequest) -> anyhow::Result<Image
         ((8.0 * scale_x).round() as u32).max(1),
     );
 
-    // Pick a pyramid level no smaller than the canvas needs.
-    let source_per_canvas = 1.0 / (transform.zoom * scale_x.min(scale_y));
-    let wanted_level = if source_per_canvas >= 2.0 {
-        source_per_canvas.log2().floor() as usize
-    } else {
-        0
-    };
-    let (source, level) = view.oriented_level(transform.frame, orientation, wanted_level);
-    let divisor = (1u32 << level) as f64;
+    if let Some(layout) = layout {
+        // Pick a pyramid level no smaller than the canvas needs.
+        let source_per_canvas = 1.0 / (transform.zoom * scale_x.min(scale_y));
+        let wanted_level = if source_per_canvas >= 2.0 {
+            source_per_canvas.log2().floor() as usize
+        } else {
+            0
+        };
+        let (source, level) = view.oriented_level(transform.frame, orientation, wanted_level);
+        let divisor = (1u32 << level) as f64;
 
-    let (crop_x, crop_y, crop_width, crop_height) = layout.crop;
-    let level_x = ((crop_x as f64 / divisor).floor() as u32).min(source.width() - 1);
-    let level_y = ((crop_y as f64 / divisor).floor() as u32).min(source.height() - 1);
-    let level_right = (((crop_x + crop_width) as f64 / divisor).ceil() as u32).min(source.width());
-    let level_bottom =
-        (((crop_y + crop_height) as f64 / divisor).ceil() as u32).min(source.height());
-    let cropped = imageops::crop_imm(
-        source.as_ref(),
-        level_x,
-        level_y,
-        (level_right - level_x).max(1),
-        (level_bottom - level_y).max(1),
-    )
-    .to_image();
+        let (crop_x, crop_y, crop_width, crop_height) = layout.crop;
+        let level_x = ((crop_x as f64 / divisor).floor() as u32).min(source.width() - 1);
+        let level_y = ((crop_y as f64 / divisor).floor() as u32).min(source.height() - 1);
+        let level_right =
+            (((crop_x + crop_width) as f64 / divisor).ceil() as u32).min(source.width());
+        let level_bottom =
+            (((crop_y + crop_height) as f64 / divisor).ceil() as u32).min(source.height());
+        let cropped = imageops::crop_imm(
+            source.as_ref(),
+            level_x,
+            level_y,
+            (level_right - level_x).max(1),
+            (level_bottom - level_y).max(1),
+        )
+        .to_image();
 
-    // Screen placement of the level-aligned crop, mapped onto the canvas.
-    let to_screen_x =
-        |x: f64| layout.crop_screen.0 + (x - crop_x as f64) * transform.zoom - grid_left;
-    let to_screen_y =
-        |y: f64| layout.crop_screen.1 + (y - crop_y as f64) * transform.zoom - grid_top;
-    let left = to_screen_x(level_x as f64 * divisor) * scale_x;
-    let top = to_screen_y(level_y as f64 * divisor) * scale_y;
-    let right = to_screen_x(level_right as f64 * divisor) * scale_x;
-    let bottom = to_screen_y(level_bottom as f64 * divisor) * scale_y;
-    let target_width = ((right - left).round() as u32).max(1);
-    let target_height = ((bottom - top).round() as u32).max(1);
-    let resized = if (target_width, target_height) == cropped.dimensions() {
-        cropped
-    } else {
-        imageops::resize(&cropped, target_width, target_height, filter)
-    };
-    imageops::overlay(
-        &mut canvas,
-        &resized,
-        left.round() as i64,
-        top.round() as i64,
-    );
+        // View-pixel placement of a display coordinate.
+        let to_view_x = |x: f64| layout.crop_screen.0 + (x - crop_x as f64) * transform.zoom;
+        let to_view_y = |y: f64| layout.crop_screen.1 + (y - crop_y as f64) * transform.zoom;
+        let left = to_view_x(level_x as f64 * divisor) * scale_x;
+        let top = to_view_y(level_y as f64 * divisor) * scale_y;
+        let right = to_view_x(level_right as f64 * divisor) * scale_x;
+        let bottom = to_view_y(level_bottom as f64 * divisor) * scale_y;
+        let target_width = ((right - left).round() as u32).max(1);
+        let target_height = ((bottom - top).round() as u32).max(1);
+        let resized = if (target_width, target_height) == cropped.dimensions() {
+            cropped
+        } else {
+            imageops::resize(&cropped, target_width, target_height, filter)
+        };
+        imageops::overlay(
+            &mut canvas,
+            &resized,
+            left.round() as i64,
+            top.round() as i64,
+        );
 
-    if let Some((x, y)) = transform.inspect {
-        if x < width && y < height {
-            let pixel_left = to_screen_x(x as f64) * scale_x;
-            let pixel_top = to_screen_y(y as f64) * scale_y;
-            draw_reticle(
-                &mut canvas,
-                pixel_left,
-                pixel_top,
-                transform.zoom * scale_x,
-                transform.zoom * scale_y,
-            );
+        if let Some((x, y)) = transform.inspect {
+            if x < width && y < height {
+                draw_reticle(
+                    &mut canvas,
+                    to_view_x(x as f64) * scale_x,
+                    to_view_y(y as f64) * scale_y,
+                    transform.zoom * scale_x,
+                    transform.zoom * scale_y,
+                );
+            }
         }
     }
 
     let mut text = String::new();
     let mut highlights = Vec::new();
-    for _ in 0..row0 {
-        text.push('\n');
-    }
-    let mut chars = row0 as usize;
+    let mut chars = 0usize;
     match mode {
         Mode::Kitty => {
             let png = encode_png_rgb(&DynamicImage::ImageRgba8(canvas).to_rgb8(), true)?;
@@ -895,10 +879,6 @@ fn render_view(view: &ImageView, request: RenderRequest) -> anyhow::Result<Image
             );
             let style = Style::default().fg(placeholder_color(view.kitty_id));
             for row in 0..cell_rows as usize {
-                for _ in 0..column0 {
-                    text.push(' ');
-                }
-                chars += column0 as usize;
                 let start = chars;
                 let before = text.len();
                 for column in 0..cell_columns as usize {
@@ -914,10 +894,6 @@ fn render_view(view: &ImageView, request: RenderRequest) -> anyhow::Result<Image
         }
         Mode::Unicode => {
             for row in 0..cell_rows {
-                for _ in 0..column0 {
-                    text.push(' ');
-                }
-                chars += column0 as usize;
                 for column in 0..cell_columns {
                     let top = composite(canvas.get_pixel(column, row * 2), [0, 0, 0]);
                     let bottom = if row * 2 + 1 < canvas.height() {
@@ -947,7 +923,7 @@ fn render_view(view: &ImageView, request: RenderRequest) -> anyhow::Result<Image
         highlights,
         grid_columns: grid.0,
         grid_rows: grid.1,
-        image_cells: Some(layout.cells),
+        image_cells: layout.map(|layout| layout.cells),
         canvas: (canvas_width, canvas_height),
         zoom: transform.zoom,
     })
@@ -1138,6 +1114,31 @@ fn image_render_clear(cx: &mut Context) -> bool {
     true
 }
 
+/// The focused view's text area in cells, `(columns rows)`, excluding its
+/// gutters and statusline.
+fn focused_viewport(cx: &mut Context) -> Option<Vec<isize>> {
+    let view = cx.editor.tree.try_get(cx.editor.tree.focus)?;
+    let doc = cx.editor.documents.get(&view.doc)?;
+    let inner = view.inner_area(doc);
+    Some(vec![inner.width as isize, inner.height as isize])
+}
+
+/// Hide a view's gutters (an image wants every column), or restore the
+/// configured ones.  Returns false when the view no longer exists.
+fn set_view_gutters(cx: &mut Context, view_id: helix_view::ViewId, hidden: bool) -> bool {
+    if !cx.editor.tree.contains(view_id) {
+        return false;
+    }
+    let gutters = cx.editor.config().gutters.clone();
+    let view = cx.editor.tree.get_mut(view_id);
+    if hidden {
+        view.gutters.layout.clear();
+    } else {
+        view.gutters = gutters;
+    }
+    true
+}
+
 pub(super) fn register(module: &mut BuiltInModule) {
     module
         .register_fn("image-view-supported-path?", supported_path)
@@ -1158,7 +1159,9 @@ pub(super) fn register(module: &mut BuiltInModule) {
         .register_fn("image-render-text", image_render_text)
         .register_fn("image-render-metrics", image_render_metrics)
         .register_fn_with_ctx(CTX, "image-render-apply!", image_render_apply)
-        .register_fn_with_ctx(CTX, "image-render-clear!", image_render_clear);
+        .register_fn_with_ctx(CTX, "image-render-clear!", image_render_clear)
+        .register_fn_with_ctx(CTX, "image-view-focused-viewport", focused_viewport)
+        .register_fn_with_ctx(CTX, "image-view-set-view-gutters!", set_view_gutters);
 }
 
 #[cfg(test)]
@@ -1301,16 +1304,19 @@ mod tests {
                 grid: (8, 4),
                 cell: (2, 4),
                 mode: Mode::Unicode,
-                background: Background::Checker,
+                background: Background::Solid([1, 2, 3]),
                 true_color: true,
             },
         )
         .unwrap();
         assert_eq!(render.image_cells, Some((3, 1, 5, 3)));
+        // The letterbox is part of the image, so the text is the full grid.
         let lines: Vec<&str> = render.text.split('\n').collect();
-        assert_eq!(lines, vec!["", "   ▀▀", "   ▀▀"]);
-        // Highlights skip the padding: the first styled char follows "\n   ".
-        assert_eq!(render.highlights[0].0, 4..5);
+        assert_eq!(lines, vec!["▀▀▀▀▀▀▀▀"; 4]);
+        // Only the cells under the image differ from the checker background.
+        let style_at = |column: usize, row: usize| render.highlights[row * 8 + column].1;
+        assert_ne!(style_at(3, 1), style_at(1, 1));
+        assert_eq!(style_at(0, 0), style_at(7, 3));
     }
 
     #[test]
@@ -1323,13 +1329,21 @@ mod tests {
                 grid: (8, 4),
                 cell: (2, 4),
                 mode: Mode::Unicode,
-                background: Background::Checker,
+                background: Background::Solid([1, 2, 3]),
                 true_color: true,
             },
         )
         .unwrap();
-        assert!(render.text.is_empty());
         assert_eq!(render.image_cells, None);
+        // Nothing but background: every cell is styled alike row by row.
+        assert_eq!(render.text.split('\n').count(), 4);
+        assert!(
+            render
+                .highlights
+                .iter()
+                .all(|(_, style)| *style == render.highlights[0].1
+                    || *style == render.highlights[1].1)
+        );
     }
 
     #[test]

@@ -3948,6 +3948,12 @@ starting at char `offset`. Returns false unless the document holds exactly
 the render text there.
 ### **image-render-clear!**
 Remove the image colours from the focused view.
+### **image-view-focused-viewport**
+Return the focused view's text area as `(columns rows)`, excluding gutters
+and the statusline, or #false when there is no focused document.
+### **image-view-set-view-gutters!**
+Hide a view's gutters when `hidden?` is true, or restore the configured
+gutters. Returns false when the view no longer exists.
 # /home/le-mrak/.local/share/steel/cogs/helix/terminal-graphics.scm
 ### **kitty-graphics-available?**
 Return true when the terminal answered the Kitty graphics capability probe.

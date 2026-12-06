@@ -18,7 +18,9 @@
          image-render-text
          image-render-metrics
          image-render-apply!
-         image-render-clear!)
+         image-render-clear!
+         image-view-focused-viewport
+         image-view-set-view-gutters!)
 
 ;;@doc
 ;; Return true when a path's extension names a format the viewer decodes:
@@ -116,3 +118,12 @@
 ;;@doc
 ;; Remove the image colours from the focused view.
 (define image-render-clear! helix.image-render-clear!)
+;;@doc
+;; Return the focused view's text area as `(columns rows)`, excluding gutters
+;; and the statusline, or #false when there is no focused document.
+(define image-view-focused-viewport helix.image-view-focused-viewport)
+
+;;@doc
+;; Hide a view's gutters when `hidden?` is true, or restore the configured
+;; gutters. Returns false when the view no longer exists.
+(define image-view-set-view-gutters! helix.image-view-set-view-gutters!)
