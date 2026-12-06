@@ -3888,6 +3888,66 @@ Grow or shrink the focused split branch along width or height by a signed
 terminal-cell delta. Return the signed number of cells actually moved.
 ### **view-equalize!**
 Restore equal proportions in the focused view's immediate split group.
+# /home/le-mrak/.local/share/steel/cogs/helix/image-view.scm
+### **image-view-supported-path?**
+Return true when a path's extension names a format the viewer decodes:
+PNG/APNG, JPEG, GIF, or WebP.
+### **image-view-open-async**
+Decode one local image file on a worker thread. The callback receives
+`("ok" view)` or `("error" message)`. Files are capped at 64 MiB, edges at
+16384 pixels, stills at 64 M pixels, and animations at 1000 frames sharing
+32 M pixels (later frames are dropped and `image-view-truncated?` is true).
+JPEG EXIF orientation is applied while decoding.
+### **image-view-close!**
+Release a view's frames and delete its Kitty image. Repeated closure
+returns false.
+### **image-view-closed?**
+Return true once a view has been closed.
+### **image-view-stale?**
+Return true when the view is closed or its file changed on disk.
+### **image-view-path**
+Return the canonical UTF-8 path of a view's file.
+### **image-view-format**
+Return the detected format label: PNG, JPEG, GIF, or WebP.
+### **image-view-width**
+Return the decoded width in pixels, after EXIF orientation.
+### **image-view-height**
+Return the decoded height in pixels, after EXIF orientation.
+### **image-view-file-size**
+Return the file size in bytes captured when the view was opened.
+### **image-view-frame-count**
+Return the number of decoded frames; 1 for still images.
+### **image-view-truncated?**
+Return true when an animation exceeded the frame budget and was cut short.
+### **image-view-frame-delay**
+Return a frame's display duration in milliseconds, at least 20.
+### **image-view-render-async**
+Render the viewport of a view on a worker thread.
+
+`transform` is `(frame rotation flip-h? flip-v? zoom center-x center-y
+filter inspect-x inspect-y)`: rotation is 0/90/180/270, zoom is view
+pixels per image pixel, the center is in oriented image pixels, filter is
+"auto", "nearest", "linear" or "lanczos", and a negative inspect
+coordinate disables the reticle. `columns`/`rows` size the viewport in
+cells, `mode` is "kitty" or "unicode", and `background` is "theme",
+"checker", "black" or "white". The callback receives `("ok" render)`,
+`("closed" #false)` or `("error" message)`. Kitty renders upload their
+pixels as a retained image before the callback runs.
+### **image-view-sample**
+Return `(r g b a)` for an oriented pixel of one frame, or #false outside
+the image: `(image-view-sample view frame rotation flip-h? flip-v? x y)`.
+### **image-render-text**
+Return the text a render occupies in the viewer buffer.
+### **image-render-metrics**
+Return `(grid-columns grid-rows column0 row0 column1 row1 canvas-width
+canvas-height zoom)`. The cell rectangle is all zeros when no part of the
+image is visible.
+### **image-render-apply!**
+Install a render's colours on the focused view, with the render text
+starting at char `offset`. Returns false unless the document holds exactly
+the render text there.
+### **image-render-clear!**
+Remove the image colours from the focused view.
 # /home/le-mrak/.local/share/steel/cogs/helix/terminal-graphics.scm
 ### **kitty-graphics-available?**
 Return true when the terminal answered the Kitty graphics capability probe.
