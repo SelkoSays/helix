@@ -2,13 +2,18 @@
 //!
 //! Generated-buffer code may enqueue bounded PNG uploads and deletions, but
 //! only the terminal backend drains them as part of synchronized drawing.
+//!
+//! Uploads may be *retained*: the backend wipes every image whenever it clears
+//! the screen (resize, `:redraw`, resuming from suspend), and a retained image
+//! is transmitted again right after that wipe so long-lived views such as an
+//! image viewer survive without having to notice the clear themselves.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io::{self, Write},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Mutex, OnceLock,
     },
 };
 
@@ -23,7 +28,7 @@ const MAX_PENDING_PNG_BYTES: usize = 32 * 1024 * 1024;
 enum Operation {
     Upload {
         id: u32,
-        png: Vec<u8>,
+        png: Arc<Vec<u8>>,
         columns: u16,
         rows: u16,
     },
@@ -31,17 +36,36 @@ enum Operation {
     DeleteAll,
 }
 
+#[derive(Clone, Debug)]
+struct Retained {
+    png: Arc<Vec<u8>>,
+    columns: u16,
+    rows: u16,
+}
+
+/// Fallback cell size when the terminal does not report its pixel geometry.
+pub const DEFAULT_CELL_WIDTH: u16 = 8;
+pub const DEFAULT_CELL_HEIGHT: u16 = 16;
+
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 static OPERATIONS: OnceLock<Mutex<VecDeque<Operation>>> = OnceLock::new();
+static RETAINED: OnceLock<Mutex<HashMap<u32, Retained>>> = OnceLock::new();
+/// Packed `width << 16 | height` of one terminal cell in pixels; 0 is unknown.
+static CELL_SIZE: AtomicU32 = AtomicU32::new(0);
 
 fn operations() -> &'static Mutex<VecDeque<Operation>> {
     OPERATIONS.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn retained() -> &'static Mutex<HashMap<u32, Retained>> {
+    RETAINED.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub fn set_available(available: bool) {
     AVAILABLE.store(available, Ordering::Release);
     if !available {
         operations().lock().unwrap().clear();
+        retained().lock().unwrap().clear();
     }
 }
 
@@ -49,17 +73,68 @@ pub fn available() -> bool {
     AVAILABLE.load(Ordering::Acquire)
 }
 
+/// Record the terminal's window geometry so placements can match real cell
+/// proportions.  Zero pixel sizes (serial lines, some multiplexers) leave the
+/// cell size unknown.
+pub fn set_window_pixels(columns: u16, rows: u16, pixel_width: u16, pixel_height: u16) {
+    let packed = if columns == 0 || rows == 0 || pixel_width == 0 || pixel_height == 0 {
+        0
+    } else {
+        let width = (pixel_width / columns).max(1) as u32;
+        let height = (pixel_height / rows).max(1) as u32;
+        (width << 16) | height
+    };
+    CELL_SIZE.store(packed, Ordering::Release);
+}
+
+/// The terminal cell size in pixels as reported by the platform, if known.
+pub fn reported_cell_size() -> Option<(u16, u16)> {
+    match CELL_SIZE.load(Ordering::Acquire) {
+        0 => None,
+        packed => Some(((packed >> 16) as u16, (packed & 0xffff) as u16)),
+    }
+}
+
+/// The terminal cell size in pixels, falling back to the near-universal 8x16.
+pub fn cell_size() -> (u16, u16) {
+    reported_cell_size().unwrap_or((DEFAULT_CELL_WIDTH, DEFAULT_CELL_HEIGHT))
+}
+
+fn valid_upload(id: u32, png: &[u8], columns: u16, rows: u16) -> bool {
+    available()
+        && id != 0
+        && id <= 0x00ff_ffff
+        && !png.is_empty()
+        && png.len() <= MAX_PNG_BYTES
+        && columns != 0
+        && rows != 0
+}
+
 pub fn queue_upload(id: u32, png: Vec<u8>, columns: u16, rows: u16) -> bool {
-    if !available()
-        || id == 0
-        || id > 0x00ff_ffff
-        || png.is_empty()
-        || png.len() > MAX_PNG_BYTES
-        || columns == 0
-        || rows == 0
-    {
+    if !valid_upload(id, &png, columns, rows) {
         return false;
     }
+    push_upload(id, Arc::new(png), columns, rows)
+}
+
+/// Queue an upload and remember it so it is re-sent after every screen clear.
+/// A later [`queue_delete`] of the same id forgets it.
+pub fn queue_upload_retained(id: u32, png: Vec<u8>, columns: u16, rows: u16) -> bool {
+    if !valid_upload(id, &png, columns, rows) {
+        return false;
+    }
+    let png = Arc::new(png);
+    if !push_upload(id, png.clone(), columns, rows) {
+        return false;
+    }
+    retained()
+        .lock()
+        .unwrap()
+        .insert(id, Retained { png, columns, rows });
+    true
+}
+
+fn push_upload(id: u32, png: Arc<Vec<u8>>, columns: u16, rows: u16) -> bool {
     let mut operations = operations().lock().unwrap();
     let pending_png_bytes = operations
         .iter()
@@ -83,6 +158,7 @@ pub fn queue_upload(id: u32, png: Vec<u8>, columns: u16, rows: u16) -> bool {
 }
 
 pub fn queue_delete(id: u32) {
+    retained().lock().unwrap().remove(&id);
     if available() && id != 0 {
         let mut operations = operations().lock().unwrap();
         if operations.len() < MAX_PENDING_OPERATIONS {
@@ -96,6 +172,31 @@ pub fn queue_delete_all() {
         let mut operations = operations().lock().unwrap();
         operations.clear();
         operations.push_back(Operation::DeleteAll);
+    }
+}
+
+/// Queue every retained image for transmission again.  The backend calls this
+/// after anything that wiped the terminal's images while the editor keeps
+/// running: a screen clear or re-claiming the terminal after a suspend.
+pub fn queue_restore_retained() {
+    if !available() {
+        return;
+    }
+    let retained = retained().lock().unwrap();
+    let mut operations = operations().lock().unwrap();
+    for (id, image) in retained.iter() {
+        // A pending upload of the same id is newer than the retained copy.
+        let pending = operations.iter().any(|operation| {
+            matches!(operation, Operation::Upload { id: pending, .. } if pending == id)
+        });
+        if !pending && operations.len() < MAX_PENDING_OPERATIONS {
+            operations.push_back(Operation::Upload {
+                id: *id,
+                png: image.png.clone(),
+                columns: image.columns,
+                rows: image.rows,
+            });
+        }
     }
 }
 
@@ -195,5 +296,42 @@ mod tests {
         let chunked = String::from_utf8(chunked).unwrap();
         assert!(chunked.contains("a=t,f=100,i=43,q=2,m=1"));
         assert!(chunked.contains("\u{1b}_Gq=2,m=0;"));
+    }
+
+    #[test]
+    fn retained_uploads_return_after_a_clear_until_deleted() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        set_available(true);
+        assert!(queue_upload_retained(9, vec![1, 2, 3], 4, 2));
+        let mut first = Vec::new();
+        drain(&mut first).unwrap();
+        assert!(String::from_utf8(first).unwrap().contains("i=9,"));
+
+        queue_delete_all();
+        queue_restore_retained();
+        let mut restored = Vec::new();
+        drain(&mut restored).unwrap();
+        let restored = String::from_utf8(restored).unwrap();
+        assert!(restored.starts_with("\u{1b}_Ga=d,d=A,q=2\u{1b}\\"));
+        assert!(restored.contains("a=t,f=100,i=9,"));
+        assert!(restored.contains("a=p,U=1,i=9,c=4,r=2"));
+
+        queue_delete(9);
+        queue_delete_all();
+        queue_restore_retained();
+        let mut cleared = Vec::new();
+        drain(&mut cleared).unwrap();
+        assert!(!String::from_utf8(cleared).unwrap().contains("a=t"));
+    }
+
+    #[test]
+    fn cell_size_is_derived_from_window_pixels() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        set_window_pixels(100, 40, 1000, 800);
+        assert_eq!(reported_cell_size(), Some((10, 20)));
+        assert_eq!(cell_size(), (10, 20));
+        set_window_pixels(100, 40, 0, 0);
+        assert_eq!(reported_cell_size(), None);
+        assert_eq!(cell_size(), (DEFAULT_CELL_WIDTH, DEFAULT_CELL_HEIGHT));
     }
 }

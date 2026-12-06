@@ -99,6 +99,15 @@ fn probe_kitty_graphics(terminal: &mut PlatformTerminal) -> io::Result<bool> {
     Ok(graphics_probe_supported(&response))
 }
 
+fn record_window_pixels(size: &WindowSize) {
+    kitty_graphics::set_window_pixels(
+        size.cols,
+        size.rows,
+        size.pixel_width.unwrap_or(0),
+        size.pixel_height.unwrap_or(0),
+    );
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 struct Capabilities {
     kitty_keyboard: KittyKeyboardSupport,
@@ -154,6 +163,9 @@ impl TerminaBackend {
             false
         });
         kitty_graphics::set_available(kitty_graphics);
+        if let Ok(size) = terminal.get_dimensions() {
+            record_window_pixels(&size);
+        }
 
         let mut capabilities = Capabilities::default();
         let mut original_background_color = None;
@@ -495,6 +507,8 @@ impl Backend for TerminaBackend {
         }
         self.enable_mouse_capture()?;
         self.enable_extensions()?;
+        // `restore` wiped every image when the terminal was handed back.
+        kitty_graphics::queue_restore_retained();
 
         Ok(())
     }
@@ -657,6 +671,9 @@ impl Backend for TerminaBackend {
     fn clear(&mut self) -> io::Result<()> {
         self.start_synchronized_render()?;
         kitty_graphics::queue_delete_all();
+        // Long-lived views keep their images across a clear; their placeholder
+        // cells are redrawn by the frame that follows.
+        kitty_graphics::queue_restore_retained();
         kitty_graphics::drain(&mut self.terminal)?;
         write!(
             self.terminal,
@@ -667,7 +684,9 @@ impl Backend for TerminaBackend {
     }
 
     fn size(&self) -> io::Result<Rect> {
-        let WindowSize { rows, cols, .. } = self.terminal.get_dimensions()?;
+        let size = self.terminal.get_dimensions()?;
+        record_window_pixels(&size);
+        let WindowSize { rows, cols, .. } = size;
         Ok(Rect::new(0, 0, cols, rows))
     }
 
